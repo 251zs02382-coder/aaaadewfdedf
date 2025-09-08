@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VALORANT マップ ピック/バン（簡易）</title>
+<style>
+  :root{--bg:#0f1220;--card:#171a2b;--text:#e6e8ff;--muted:#9aa0b4;--accent:#7aa2ff;--danger:#ff6b6b}
+  *{box-sizing:border-box} body{margin:0;background:linear-gradient(180deg,#0f1220,#0b0d18);
+  color:var(--text);font-family:system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,"Apple Color Emoji","Segoe UI Emoji";line-height:1.5}
+  header{padding:16px 20px;border-bottom:1px solid #22263b;display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+  header h1{font-size:18px;margin:0;font-weight:700}
+  main{max-width:980px;margin:0 auto;padding:16px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
+  .card{background:var(--card);border:1px solid #22263b;border-radius:12px;padding:12px}
+  .pill{display:inline-block;padding:6px 10px;border:1px solid #2a2f4a;border-radius:999px;font-size:12px;color:var(--muted)}
+  .map{display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border:1px solid #2a2f4a;border-radius:10px;background:#0f1326}
+  .map button{margin-left:8px}
+  button{appearance:none;border:none;border-radius:10px;padding:8px 12px;background:#1f2542;color:var(--text);cursor:pointer}
+  button:hover{filter:brightness(1.1)} button:active{transform:translateY(1px)}
+  .danger{background:var(--danger);color:#081018;font-weight:700}
+  .ghost{background:transparent;border:1px solid #2a2f4a}
+  .accent{background:var(--accent);color:#081018;font-weight:700}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .banlist{counter-reset:ban;display:flex;flex-direction:column;gap:8px}
+  .banitem{background:#11142a;border:1px dashed #2a2f4a;border-radius:10px;padding:8px 10px;display:flex;justify-content:space-between;align-items:center}
+  .banitem::before{counter-increment:ban;content:"#"<<counter(ban) " BAN ";color:var(--muted);margin-right:6px}
+  .muted{color:var(--muted)} .mono{font-family:ui-monospace,Menlo,Consolas,monospace}
+  textarea{width:100%;min-height:100px;background:#0f1326;border:1px solid #2a2f4a;border-radius:10px;color:var(--text);padding:10px}
+  .picked{font-size:20px;font-weight:800;color:#80ffb5}
+  .hint{font-size:12px;color:var(--muted)}
+</style>
+</head>
+<body>
+<header>
+  <h1>VALORANT マップ ピック/バン（簡易）</h1>
+  <span class="pill">BANして最後の1枚がPICK</span>
+  <div class="row">
+    <button id="reset" class="ghost">リセット</button>
+    <button id="undo" class="ghost">ひとつ戻す</button>
+    <button id="randomBan" class="ghost">ランダムBAN</button>
+    <button id="export" class="accent">結果をコピー</button>
+  </div>
+</header>
+
+<main>
+  <section class="grid">
+    <div class="card">
+      <h3 style="margin-top:0">❶ マップ一覧（残り <span id="remainingCount">-</span>）</h3>
+      <div id="mapList" class="grid"></div>
+      <p class="hint">各マップの「BAN」ボタンで順番にBANします。残り1枚になると自動で「PICK」表示。</p>
+    </div>
+
+    <div class="card">
+      <h3 style="margin-top:0">❷ BAN順リスト</h3>
+      <div id="banList" class="banlist"></div>
+      <div id="pickedWrap" style="margin-top:10px;display:none">
+        <div class="picked">✅ PICK: <span id="pickedMap" class="mono"></span></div>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <label class="muted"><input type="checkbox" id="swapAB"> 偶数手はチームBのBANとして表示する</label>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin-top:0">❸ マップ編集（必要なら）</h3>
+      <p class="hint">1行1マップ。ここを書き換えて「このリストで開始」で適用できます。</p>
+      <textarea id="editor"></textarea>
+      <div class="row" style="margin-top:8px">
+        <button id="apply" class="ghost">このリストで開始</button>
+        <button id="loadDefault" class="ghost">現在のコンペプールを読み込む</button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+/* ==== 設定（2025-09時点のコンペプール） ==== */
+const DEFAULT_MAPS = ["Abyss","Ascent","Bind","Corrode","Haven","Lotus","Sunset"];
+
+/* ==== 状態 ==== */
+let pool = [];
+let bans = []; // {name, by: 'A'|'B'}
+let teamToggle = false; // false:A, true:B  （偶数奇数で使う表示用）
+
+/* ==== 初期化 ==== */
+const $mapList = document.getElementById("mapList");
+const $banList = document.getElementById("banList");
+const $remainingCount = document.getElementById("remainingCount");
+const $pickedWrap = document.getElementById("pickedWrap");
+const $pickedMap = document.getElementById("pickedMap");
+const $swapAB = document.getElementById("swapAB");
+const $editor = document.getElementById("editor");
+
+function initFrom(list){
+  pool = list.filter(x=>x && x.trim()).map(x=>x.trim());
+  bans = [];
+  teamToggle = false;
+  render();
+}
+
+function render(){
+  // 残り表示
+  $remainingCount.textContent = pool.length;
+  // マップ一覧
+  $mapList.innerHTML = "";
+  if(pool.length){
+    // ボタンカード
+    pool.forEach(name=>{
+      const wrap = document.createElement("div");
+      wrap.className = "map";
+      wrap.innerHTML = `<span class="mono">${name}</span>`;
+      const btn = document.createElement("button");
+      btn.className = "danger";
+      btn.textContent = "BAN";
+      btn.onclick = ()=>banMap(name);
+      wrap.appendChild(btn);
+      $mapList.appendChild(wrap);
+    });
+  }else{
+    $mapList.innerHTML = `<div class="muted">（マップがありません）</div>`;
+  }
+
+  // BANリスト
+  $banList.innerHTML = "";
+  bans.forEach((b,i)=>{
+    const div = document.createElement("div");
+    div.className = "banitem";
+    const by = $swapAB.checked ? ((i%2===0) ? "A" : "B") : "A";
+    div.innerHTML = `<span><strong>Team ${by}</strong> → <span class="mono">${b.name}</span></span>
+                     <button class="ghost" aria-label="削除" title="このBANを取り消す">×</button>`;
+    div.querySelector("button").onclick = ()=>undoIndex(i);
+    $banList.appendChild(div);
+  });
+
+  // PICK表示
+  if(pool.length === 1){
+    $pickedWrap.style.display = "block";
+    $pickedMap.textContent = pool[0];
+  }else{
+    $pickedWrap.style.display = "none";
+    $pickedMap.textContent = "";
+  }
+}
+
+function banMap(name){
+  if(!pool.includes(name)) return;
+  // BAN実行
+  pool = pool.filter(n=>n!==name);
+  bans.push({name});
+  render();
+}
+
+function undo(){
+  if(bans.length===0) return;
+  const last = bans.pop();
+  // 末尾に戻す（元の順は厳密に覚えてないが実用上OK）
+  pool.push(last.name);
+  render();
+}
+
+function undoIndex(i){
+  // 任意のBANを取消
+  const removed = bans.splice(i,1)[0];
+  if(removed){
+    pool.push(removed.name);
+    render();
+  }
+}
+
+function randomBan(){
+  if(pool.length<=1) return;
+  const idx = Math.floor(Math.random()*pool.length);
+  banMap(pool[idx]);
+}
+
+// クリップボード出力
+function exportResult(){
+  const lines = [];
+  bans.forEach((b,i)=>{
+    const by = $swapAB.checked ? ((i%2===0) ? "A" : "B") : "A";
+    lines.push(`${i+1}. BAN (Team ${by}): ${b.name}`);
+  });
+  if(pool.length===1){
+    lines.push(`PICK: ${pool[0]}`);
+  }else{
+    lines.push(`残り: ${pool.join(", ")}`);
+  }
+  const text = lines.join("\n");
+  navigator.clipboard.writeText(text).then(()=>{
+    toast("結果をコピーしました！");
+  }).catch(()=>{
+    alert(text);
+  });
+}
+
+// トースト簡易
+function toast(msg){
+  let t = document.getElementById("toast");
+  if(!t){
+    t = document.createElement("div");
+    t.id="toast";
+    t.style.position="fixed"; t.style.left="50%"; t.style.bottom="24px";
+    t.style.transform="translateX(-50%)"; t.style.background="#0f1326";
+    t.style.border="1px solid #2a2f4a"; t.style.borderRadius="8px";
+    t.style.padding="10px 14px"; t.style.color="var(--text)"; t.style.zIndex="9999";
+    document.body.appendChild(t);
+  }
+  t.textContent = msg;
+  t.style.opacity="1";
+  setTimeout(()=>t.style.opacity="0",1500);
+}
+
+// エディタ
+function loadEditorFrom(arr){
+  $editor.value = arr.join("\n");
+}
+document.getElementById("apply").onclick = ()=>{
+  const list = $editor.value.split("\n").map(s=>s.trim()).filter(Boolean);
+  initFrom(list);
+};
+document.getElementById("loadDefault").onclick = ()=>loadEditorFrom(DEFAULT_MAPS);
+
+// ボタンイベント
+document.getElementById("reset").onclick = ()=>initFrom([...DEFAULT_MAPS]);
+document.getElementById("undo").onclick = undo;
+document.getElementById("randomBan").onclick = randomBan;
+document.getElementById("export").onclick = exportResult;
+
+// 初期スタート
+loadEditorFrom(DEFAULT_MAPS);
+initFrom([...DEFAULT_MAPS]);
+</script>
+</body>
+</html>
